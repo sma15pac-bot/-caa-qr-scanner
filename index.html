@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>CAA Examination QR Scanner</title>
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <style>
+    :root{font-family:Arial,Helvetica,sans-serif;color:#172033;background:#f3f6fb}
+    *{box-sizing:border-box}body{margin:0;padding:20px;min-height:100vh}
+    main{max-width:680px;margin:0 auto;background:#fff;border:1px solid #dbe3ef;border-radius:18px;padding:22px;box-shadow:0 8px 28px #14213d12}
+    h1{font-size:1.45rem;margin:0 0 8px;color:#15345f}p{line-height:1.5;color:#52627a}
+    #reader{width:100%;min-height:220px;margin:18px 0;border-radius:12px;overflow:hidden;background:#111}
+    .actions{display:flex;gap:10px;flex-wrap:wrap}.btn{border:0;border-radius:10px;padding:13px 18px;font-weight:700;font-size:1rem;cursor:pointer}
+    .primary{background:#173d70;color:white}.secondary{background:#e7edf7;color:#173d70}.btn:disabled{opacity:.45;cursor:not-allowed}
+    #status{margin-top:16px;padding:13px 15px;border-radius:10px;background:#eef3fa;color:#31445f;white-space:pre-wrap}
+    #status.error{background:#fff0ef;color:#a52820}#status.ok{background:#e9f8ef;color:#14643b}
+    .small{font-size:.85rem;color:#718096}.hide{display:none}
+  </style>
+</head>
+<body>
+<main>
+  <h1>CAA Examination QR Scanner</h1>
+  <p>Allow camera access when prompted. Scan one student's QR card at a time. The scanned token is returned to the CAA attendance page for server-side validation.</p>
+  <div id="reader"></div>
+  <div class="actions">
+    <button id="start" class="btn primary">Start camera</button>
+    <button id="stop" class="btn secondary" disabled>Stop camera</button>
+  </div>
+  <div id="status">Waiting to start. Open this page from the CAA attendance application so it can securely return scanned tokens.</div>
+  <p class="small">Camera access requires HTTPS and browser permission. This page does not store student tokens.</p>
+</main>
+<script>
+(() => {
+  'use strict';
+  const statusEl = document.getElementById('status');
+  const startBtn = document.getElementById('start');
+  const stopBtn = document.getElementById('stop');
+  let scanner = null;
+  let running = false;
+  let lastDecoded = '';
+  let lastDecodedAt = 0;
+  let parentOrigin = '';
+
+  try {
+    if (document.referrer) parentOrigin = new URL(document.referrer).origin;
+  } catch (_) {}
+
+  function status(message, type='') {
+    statusEl.textContent = message;
+    statusEl.className = type;
+  }
+
+  function extractToken(decodedText) {
+    const value = String(decodedText || '').trim();
+    if (!value) return '';
+    // Current CAA QR cards encode the opaque random token directly.
+    // If a future card format uses a URL, accept only its token query parameter.
+    try {
+      const u = new URL(value);
+      return u.searchParams.get('token') || '';
+    } catch (_) {
+      return value;
+    }
+  }
+
+  async function stopScanner() {
+    if (!scanner || !running) return;
+    try { await scanner.stop(); } catch (_) {}
+    try { await scanner.clear(); } catch (_) {}
+    running = false;
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+    status('Camera stopped.');
+  }
+
+  async function onScanSuccess(decodedText) {
+    const token = extractToken(decodedText);
+    if (!token) {
+      status('QR code does not contain a valid CAA token.', 'error');
+      return;
+    }
+    const now = Date.now();
+    if (token === lastDecoded && now - lastDecodedAt < 2500) return;
+    lastDecoded = token;
+    lastDecodedAt = now;
+
+    if (!window.opener || !parentOrigin || parentOrigin === 'null') {
+      status('Cannot securely return the token. Close this tab and reopen the scanner from the CAA attendance page.', 'error');
+      return;
+    }
+    try {
+      window.opener.postMessage({ type: 'CAA_QR_SCAN', token }, parentOrigin);
+      status('QR captured and sent to the CAA attendance page. Waiting for the next scan…', 'ok');
+    } catch (err) {
+      status('Could not return the scan to the attendance page: ' + (err.message || err), 'error');
+    }
+  }
+
+  async function startScanner() {
+    if (running) return;
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      status('Camera API unavailable. Open this scanner over HTTPS in a supported browser.', 'error');
+      return;
+    }
+    if (typeof Html5Qrcode === 'undefined') {
+      status('QR scanner library did not load. Check your internet connection and reload this page.', 'error');
+      return;
+    }
+    startBtn.disabled = true;
+    status('Requesting camera access…');
+    try {
+      scanner = new Html5Qrcode('reader');
+      await scanner.start(
+        { facingMode: 'environment' },
+        { fps: 10, qrbox: { width: 250, height: 250 }, aspectRatio: 1.0 },
+        onScanSuccess,
+        () => {}
+      );
+      running = true;
+      stopBtn.disabled = false;
+      status('Camera is active. Point it at a student's QR card.');
+    } catch (err) {
+      startBtn.disabled = false;
+      const name = err && err.name ? err.name : 'CameraError';
+      const message = err && err.message ? err.message : String(err);
+      status(name + ': ' + message + '\nCheck that this page is opened as a top-level HTTPS tab and that camera permission is allowed.', 'error');
+    }
+  }
+
+  startBtn.addEventListener('click', startScanner);
+  stopBtn.addEventListener('click', stopScanner);
+  window.addEventListener('pagehide', () => { if (scanner && running) scanner.stop().catch(() => {}); });
+
+  if (!window.opener) {
+    status('This scanner was opened directly. Close this tab and launch it using the Scanner button in the CAA attendance page.', 'error');
+    startBtn.disabled = true;
+  } else if (!parentOrigin || parentOrigin === 'null') {
+    status('The calling page origin could not be verified. Reopen the scanner from the CAA attendance page.', 'error');
+    startBtn.disabled = true;
+  }
+})();
+</script>
+</body>
+</html>
