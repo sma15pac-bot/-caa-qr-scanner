@@ -1,1 +1,1 @@
-# -caa-qr-scanner
+# caa-qr-scanner
